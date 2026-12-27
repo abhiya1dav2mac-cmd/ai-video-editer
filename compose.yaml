@@ -1,0 +1,42 @@
+services:
+  frontend:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      BACKEND_URL: http://api:8000
+    depends_on:
+      - api
+  api:
+    build: ./backend
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment: &backend-env
+      MONGODB_URI: mongodb://mongo:27017
+      MONGODB_DATABASE: hypecut
+      REDIS_URL: redis://redis:6379/0
+      USE_CELERY: "1"
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      WHISPER_MODEL: base
+    depends_on:
+      - mongo
+      - redis
+  worker:
+    build: ./backend
+    command: celery -A worker.celery worker --loglevel=info --concurrency=1
+    environment: *backend-env
+    volumes:
+      - whisper-cache:/root/.cache
+    depends_on:
+      - mongo
+      - redis
+  mongo:
+    image: mongo:7
+    volumes:
+      - mongo-data:/data/db
+  redis:
+    image: redis:7-alpine
+volumes:
+  mongo-data:
+  whisper-cache:
