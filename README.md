@@ -38,8 +38,10 @@ Local development runs processing jobs in background threads. To use the Celery 
 2. Wait for import, scene detection, speech transcription and highlight ranking. The best YouTube highlight opens automatically. Use Highlights to choose another.
 3. Select a text layer or caption on the canvas or timeline. Change its font, weight, color, position, timing, outline, shadow and animation. Drag the text or its lower right handle to reposition or resize it.
 4. Select AI Edit to see the editor apply a style and zoom with a visible cursor. All applied changes remain editable and can be undone.
-5. Drag timeline clips to move them and drag their edges to trim. Select a clip to split, duplicate or delete it. Audio can be added and adjusted independently. Space controls playback, S splits at the playhead, and Cmd/Ctrl+Z undoes edits.
-6. Select Export to render and download a 1920 × 840 MP4.
+5. Drag timeline clips to move them and drag their edges to trim. Select a clip to split, duplicate or delete it. Lift video to preserve a gap. Toggle snapping in the timeline or hold Shift while dragging. Audio can be added and adjusted independently.
+6. Select a video clip to adjust scale, brightness, contrast, saturation, linked volume and fades to black. In Videos, add the source or upload another video as a picture-in-picture overlay. Overlay size, position, opacity, timing and stacking order are editable. Overlay audio is muted and can be added separately.
+7. Space controls playback, S splits at the playhead, arrow keys step one frame, and Shift+arrow steps ten frames. Enter a minutes:seconds:frames timecode in the transport to seek. Cmd/Ctrl+Z undoes edits and Cmd/Ctrl+Shift+Z redoes them.
+8. Select Export to render and download a 1920 × 840 MP4 at 30 fps.
 
 ## AI configuration
 

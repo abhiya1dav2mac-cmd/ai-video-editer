@@ -1,9 +1,9 @@
 'use client';
 
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useEffect, useId, useRef, useState} from 'react';
 import {Icon, Mark} from './icons';
 import Timeline from './Timeline';
-import {audioClips, splitItem, deleteItem, duplicateItem, makeId, timelineLength} from './timeline-tools';
+import {audioClips, splitItem, deleteItem, duplicateItem, makeId, timelineLength, liftVideo, clipGrade} from './timeline-tools';
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 const initialStyle = {font:'Arial', weight:600, size:42, color:'#ffffff', background:'transparent', outline:0, shadow:0, x:6, y:9, align:'left', animation:'None'};
@@ -26,6 +26,24 @@ const clock = (n, precise=false) => {
   return String(m).padStart(2,'0')+':'+String(sec).padStart(2,'0')+(precise ? '.'+String(Math.floor((s%1)*100)).padStart(2,'0') : '');
 };
 const length = timelineLength;
+const FPS=30;
+const timecode=t=>{
+  const frames=Math.max(0,Math.floor(t*FPS+.0001));
+  return String(Math.floor(frames/(FPS*60))).padStart(2,'0')+':'+String(Math.floor(frames/FPS)%60).padStart(2,'0')+':'+String(frames%FPS).padStart(2,'0');
+};
+function TimecodeInput({time,seek}) {
+  const [editing,setEditing]=useState(false),[value,setValue]=useState('');
+  const cancelled=useRef(false);
+  const commit=()=>{
+    const parts=value.trim().split(':').map(Number);
+    if(!cancelled.current&&parts.length===3&&parts.every(n=>Number.isInteger(n)&&n>=0)&&parts[1]<60&&parts[2]<FPS)
+      seek(parts[0]*60+parts[1]+parts[2]/FPS);
+    cancelled.current=false;setEditing(false);
+  };
+  return <input className="timecode-input" aria-label="Go to timecode minutes seconds frames" value={editing?value:timecode(time)}
+    onFocus={e=>{setValue(timecode(time));setEditing(true);e.target.select();}} onChange={e=>setValue(e.target.value)}
+    onBlur={commit} onKeyDown={e=>{if(e.key==='Enter')e.currentTarget.blur();if(e.key==='Escape'){cancelled.current=true;e.currentTarget.blur();}}}/>;
+}
 function locate(p, t) {
   let cursor=0;
   for (const s of p.segments) {
@@ -52,7 +70,10 @@ const json = data => ({method:'POST',headers:{'Content-Type':'application/json'}
 function IconButton({icon, label, onClick, active=false, disabled=false, children}) {
   return <button type="button" className={'icon-button '+(active?'active':'')} title={label} aria-label={label} onClick={onClick} disabled={disabled}><Icon name={icon}/>{children}</button>;
 }
-function Field({label,children}) { return <div className="field"><label>{label}</label>{children}</div>; }
+function Field({label,children}) {
+  const id=useId();
+  return <div className="field"><label htmlFor={id}>{label}</label>{React.isValidElement(children)?React.cloneElement(children,{id}):children}</div>;
+}
 function AudioPlayback({clip,time,playing,master}) {
   const ref=useRef(null);
   useEffect(()=>{
@@ -65,6 +86,20 @@ function AudioPlayback({clip,time,playing,master}) {
     else if(!el.paused)el.pause();
   },[clip,time,playing,master]);
   return <audio ref={ref} src={clip.source||('/api/files/'+clip.fileId)} preload="auto"/>;
+}
+function OverlayPlayback({clip,time,playing,selected,onSelect}) {
+  const ref=useRef(null);
+  const sync=()=>{
+    const el=ref.current;if(!el||el.readyState<1)return;
+    const target=clip.sourceIn+Math.max(0,time-clip.start);
+    if(Math.abs(el.currentTime-target)>.18){try{el.currentTime=target;}catch{}}
+    if(playing){if(el.paused)el.play().catch(()=>{});}else if(!el.paused)el.pause();
+  };
+  useEffect(sync,[clip,time,playing]);
+  return <div className={'video-overlay '+(selected?'overlay-selected':'')} onPointerDown={e=>{e.stopPropagation();onSelect();}}
+    style={{left:(clip.x??72)+'%',top:(clip.y??30)+'%',width:(clip.size??45)+'%',opacity:(clip.opacity??100)/100}}>
+    <video ref={ref} src={clip.source} muted playsInline preload="auto" onLoadedMetadata={sync}/>
+  </div>;
 }
 
 export default function Studio() {
@@ -89,17 +124,29 @@ export default function Studio() {
   const [history,setHistory]=useState([]);
   const [future,setFuture]=useState([]);
   const [scale,setScale]=useState(100);
+  const [snapEnabled,setSnapEnabled]=useState(true);
   const [projects,setProjects]=useState([]);
   const [customPresets,setCustomPresets]=useState({});
   const [segmentId,setSegmentId]=useState('');
   const [trackSelection,setTrackSelection]=useState({kind:'title',id:'t1'});
   const [canvasWidth,setCanvasWidth]=useState(null);
-  const video=useRef(null), file=useRef(null), audioFile=useRef(null), activeSegment=useRef(0), canvas=useRef(null), canvasWrap=useRef(null), dragging=useRef(null), timer=useRef(null);
+  const video=useRef(null), file=useRef(null), audioFile=useRef(null), overlayFile=useRef(null), activeSegment=useRef(0), canvas=useRef(null), canvasWrap=useRef(null), dragging=useRef(null), timer=useRef(null);
   const duration=length(project);
   const current=project.texts.find(t=>t.id===selected);
   const style=current?.style || initialStyle;
   const selectedAudio=trackSelection?.kind==='audio'?audioClips(project).find(c=>c.id===trackSelection.id):null;
-  const inGap=!!locate(project,time).segment?.gap;
+  const selectedOverlay=trackSelection?.kind==='overlay'?(project.videoLayers||[]).find(c=>c.id===trackSelection.id):null;
+  const playLocation=locate(project,time), playSegment=playLocation.segment;
+  const inGap=!!playSegment?.gap;
+  const grade=clipGrade(playSegment);
+  const clipDuration=Math.max(0,playSegment.out-playSegment.in);
+  const elapsed=Math.max(0,time-playLocation.offset);
+  const videoOpacity=Math.max(0,Math.min(1,playSegment.fadeIn?elapsed/playSegment.fadeIn:1,
+    playSegment.fadeOut?(clipDuration-elapsed)/playSegment.fadeOut:1));
+  const selectedVideo=trackSelection?.kind==='video'?project.segments.find(s=>s.id===trackSelection.id&&!s.gap):null;
+  const updateVideo=patch=>{
+    if(selectedVideo)change({...project,segments:project.segments.map(s=>s.id===selectedVideo.id?{...s,...patch}:s)});
+  };
   const notify = msg => {setToast(msg); clearTimeout(timer.current); timer.current=setTimeout(()=>setToast(''),3500);};
   useEffect(()=>{
     try {
@@ -164,10 +211,11 @@ export default function Studio() {
     else {
       if (time>=duration-.05) seek(0);
       if(locate(project,time>=duration-.05?0:time).segment?.gap){setPlaying(true);return;}
-      video.current.volume=project.volume/100;
+      video.current.volume=project.volume/100*(playSegment.volume??100)/100;
       video.current.play().then(()=>setPlaying(true)).catch(()=>notify('Video could not be played.'));
     }
   };
+  const stepFrame=n=>{video.current?.pause();setPlaying(false);seek((Math.round(time*FPS)+n)/FPS);};
   const advanceSegment = i => {
     const next=i+1;
     const offset=project.segments.slice(0,next).reduce((n,s)=>n+s.out-s.in,0);
@@ -226,11 +274,41 @@ export default function Studio() {
     change(next);setTrackSelection(null);setSelected('');
     notify('Clip deleted. Undo is available.');
   };
+  const liftSelected=()=>{
+    if(trackSelection?.kind!=='video')return;
+    const next=liftVideo(project,trackSelection.id);
+    if(next){change(next);setTrackSelection(null);notify('Video lifted. Timeline position preserved.');}
+  };
   const selectTrack = s => {
     setTrackSelection(s);
     if(s.kind==='title'||s.kind==='caption'){setSelected(s.id);setTab(s.kind==='title'?'Text':'Subtitles');}
     else if(s.kind==='video'){setSegmentId(s.id);setTab('Videos');}
     else if(s.kind==='audio')setTab('Audio');
+    else if(s.kind==='overlay')setTab('Videos');
+  };
+  const addOverlay=(media=null)=>{
+    const source=media?.source||project.source;
+    const sourceDuration=media?.duration||project.sourceDuration||project.duration;
+    const loc=locate(project,time);
+    const sourceIn=media?0:loc.segment?.gap?0:Math.min(loc.source,Math.max(0,sourceDuration-.12));
+    const id=makeId(), clip={id,source,fileId:media?.fileId||project.fileId||null,name:media?.name||project.name,
+      sourceIn,sourceDuration,start:time,duration:Math.min(8,sourceDuration-sourceIn),size:45,x:72,y:30,opacity:100};
+    if(clip.duration<=0)return;
+    change({...project,videoLayers:[...(project.videoLayers||[]),clip]});selectTrack({kind:'overlay',id});notify('Video overlay added.');
+  };
+  const uploadOverlay=async upload=>{
+    if(!upload)return;
+    setBusy(true);
+    try{const form=new FormData();form.append('file',upload);addOverlay(await api('/media',{method:'POST',body:form}));}
+    catch(e){notify(e.message);}finally{setBusy(false);}
+  };
+  const updateOverlay=patch=>{
+    if(selectedOverlay)change({...project,videoLayers:project.videoLayers.map(c=>c.id===selectedOverlay.id?{...c,...patch}:c)});
+  };
+  const reorderOverlay=direction=>{
+    const layers=[...(project.videoLayers||[])],i=layers.findIndex(c=>c.id===selectedOverlay?.id),j=i+direction;
+    if(i<0||j<0||j>=layers.length)return;
+    [layers[i],layers[j]]=[layers[j],layers[i]];change({...project,videoLayers:layers});
   };
   const splitSelected = () => {
     const next=splitItem(project,trackSelection,time);
@@ -267,12 +345,21 @@ export default function Studio() {
     // A changed cut list needs a fresh playback position.
   },[project.segments,project.source]);
   useEffect(()=>{
+    if(video.current)video.current.volume=Math.max(0,Math.min(1,project.volume/100*(playSegment?.volume??100)/100));
+  },[project.volume,playSegment?.id,playSegment?.volume]);
+  useEffect(()=>{
     const key=e=>{
       if (['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName) || modal) return;
+      if (e.code==='Space'&&e.target.closest('button')) return;
       if (e.code==='Space') {e.preventDefault();togglePlay();}
+      if (e.key==='ArrowLeft'||e.key==='ArrowRight') {
+        e.preventDefault();video.current?.pause();setPlaying(false);
+        seek((Math.round(time*FPS)+(e.key==='ArrowRight'?1:-1)*(e.shiftKey?10:1))/FPS);
+      }
       if ((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='z') {e.preventDefault();e.shiftKey?redo():undo();}
+      if ((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='y') {e.preventDefault();redo();}
       if (!e.metaKey&&!e.ctrlKey&&e.key.toLowerCase()==='s') {e.preventDefault();splitSelected();}
-      if (e.key==='Delete'||e.key==='Backspace') remove();
+      if (e.key==='Delete'||e.key==='Backspace') {e.preventDefault();remove();}
     };
     window.addEventListener('keydown',key);return ()=>window.removeEventListener('keydown',key);
   });
@@ -502,6 +589,26 @@ export default function Studio() {
             </div>
           </div>)}
           {!project.segments.some(s=>!s.gap) && <button className="secondary full" onClick={()=>{const id=makeId();change({...project,segments:[{id,in:0,out:project.sourceDuration||project.duration||18}]});selectTrack({kind:'video',id});}}>Add source to timeline</button>}
+          {selectedVideo && <div className="clip-grade"><div className="section-title">Clip adjustments <button className="tiny-button" onClick={()=>updateVideo({grade:{zoom:1,brightness:0,contrast:1,saturation:1},volume:100})}>Reset</button></div>
+            <Field label={'Scale · '+Math.round(clipGrade(selectedVideo).zoom*100)+'%'}><input type="range" min="1" max="1.8" step=".01" value={clipGrade(selectedVideo).zoom} onChange={e=>updateVideo({grade:{...clipGrade(selectedVideo),zoom:+e.target.value}})}/></Field>
+            {[['brightness','Brightness',-.5,.5,.01],['contrast','Contrast',.5,1.5,.01],['saturation','Saturation',0,2,.01]].map(([key,label,min,max,step])=><Field key={key} label={label+' · '+Math.round(clipGrade(selectedVideo)[key]*100)+'%'}><input type="range" min={min} max={max} step={step} value={clipGrade(selectedVideo)[key]} onChange={e=>updateVideo({grade:{...clipGrade(selectedVideo),[key]:+e.target.value}})}/></Field>)}
+            <Field label={'Linked audio · '+(selectedVideo.volume??100)+'%'}><input type="range" min="0" max="100" disabled={Array.isArray(project.audioClips)} value={selectedVideo.volume??100} onChange={e=>updateVideo({volume:+e.target.value})}/></Field>
+            <div className="field-grid">{[['fadeIn','Fade in'],['fadeOut','Fade out']].map(([key,label])=><Field key={key} label={label+' (sec)'}><input type="number" min="0" step=".1" max={(selectedVideo.out-selectedVideo.in)/2} value={selectedVideo[key]||0} onChange={e=>updateVideo({[key]:Math.max(0,Math.min((selectedVideo.out-selectedVideo.in)/2,+e.target.value))})}/></Field>)}</div>
+          </div>}
+          <div className="clip-grade"><div className="section-title">Video overlays</div>
+            <Field label="Selected layer"><select value={selectedOverlay?.id||''} onChange={e=>{if(e.target.value)selectTrack({kind:'overlay',id:e.target.value});}}>
+              <option value="">Select an overlay</option>{(project.videoLayers||[]).map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
+            {selectedOverlay && <>
+              <div className="field-grid"><Field label="Start (sec)"><input type="number" min="0" step=".1" value={+selectedOverlay.start.toFixed(2)} onChange={e=>updateOverlay({start:Math.max(0,+e.target.value)})}/></Field>
+              <Field label="Duration"><input type="number" min=".1" step=".1" value={+selectedOverlay.duration.toFixed(2)} onChange={e=>updateOverlay({duration:Math.max(.1,Math.min(selectedOverlay.sourceDuration-selectedOverlay.sourceIn,+e.target.value))})}/></Field></div>
+              <Field label="Source in (sec)"><input type="number" min="0" step=".1" value={+selectedOverlay.sourceIn.toFixed(2)} onChange={e=>{const sourceIn=Math.max(0,Math.min(selectedOverlay.sourceDuration-.1,+e.target.value));updateOverlay({sourceIn,duration:Math.min(selectedOverlay.duration,selectedOverlay.sourceDuration-sourceIn)});}}/></Field>
+              {[['size','Size',10,100],['x','Horizontal position',0,100],['y','Vertical position',0,100],['opacity','Opacity',0,100]].map(([key,label,min,max])=><Field key={key} label={label+' · '+(selectedOverlay[key]??({size:45,x:72,y:30,opacity:100}[key]))+'%'}><input type="range" min={min} max={max} value={selectedOverlay[key]??({size:45,x:72,y:30,opacity:100}[key])} onChange={e=>updateOverlay({[key]:+e.target.value})}/></Field>)}
+              <div className="segment-actions"><button className="secondary" onClick={()=>reorderOverlay(-1)}>Send backward</button><button className="secondary" onClick={()=>reorderOverlay(1)}>Bring forward</button></div>
+            </>}
+            <button className="secondary full" onClick={()=>addOverlay()}>Add source as overlay</button>
+            <button className="secondary full timing-fields" disabled={busy} onClick={()=>overlayFile.current?.click()}>Upload overlay video</button>
+            <p className="muted">Overlay video is muted. Add its audio separately if needed.</p>
+          </div>
           <button className="secondary full" onClick={()=>setModal('import')}>Import another video</button></div>}
         {tab==='Audio' && <div className="panel-section"><div className="section-title">Audio clips</div>
           <Field label="Selected clip"><select value={selectedAudio?.id||''} onChange={e=>selectTrack({kind:'audio',id:e.target.value})}>
@@ -527,7 +634,8 @@ export default function Studio() {
               <video ref={video} src={project.source} muted={Array.isArray(project.audioClips)} poster={project.source==='/demo.mp4'?'/demo-scene.jpg':undefined} playsInline preload="auto" onTimeUpdate={onVideoTime}
                 onLoadedMetadata={()=>{if(video.current&&!inGap)video.current.currentTime=locate(project,time).source;}}
                 onEnded={()=>{if(playing)advanceSegment(activeSegment.current);else setPlaying(false);}}
-                style={{transform:'scale('+project.zoom+')',visibility:inGap?'hidden':'visible'}}/>
+                style={{transform:'scale('+(project.zoom*grade.zoom)+')',filter:`brightness(${1+grade.brightness}) contrast(${grade.contrast}) saturate(${grade.saturation})`,opacity:videoOpacity,visibility:inGap?'hidden':'visible'}}/>
+              {(project.videoLayers||[]).filter(c=>time>=c.start&&time<c.start+c.duration).map(c=><OverlayPlayback key={c.id} clip={c} time={time} playing={playing} selected={selectedOverlay?.id===c.id} onSelect={()=>selectTrack({kind:'overlay',id:c.id})}/>)}
               {project.texts.filter(t=>time>=t.start&&time<=t.end).map(t=><div key={t.id} className={'canvas-text '+(selected===t.id?'chosen':'')+' '+(t.kind==='caption'?'caption':'')} onPointerDown={e=>{if(selected!==t.id)selectTrack({kind:t.kind,id:t.id});}}
                 style={{left:t.style.x+'%',top:t.style.y+'%',transform:'translate('+(t.style.align==='center'?'-50%':t.style.align==='right'?'-100%':'0')+',-50%) scale('+(t.style.animation==='Pop'?0.9+0.1*Math.min(1,Math.max(0,(time-t.start)/.25)):1)+')',opacity:t.style.animation==='Fade'?Math.min(1,Math.max(0,(time-t.start)/.35)):1,fontFamily:t.style.font,fontWeight:t.style.weight,fontStyle:t.style.italic?'italic':'normal',fontSize:'clamp(12px, '+(t.style.size/19.2)+'cqw, 90px)',color:t.style.color,background:t.style.background,textAlign:t.style.align,textShadow:t.style.shadow?'0 2px '+t.style.shadow+'px #000':'none',WebkitTextStroke:t.style.outline ? (t.style.outline/2)+'px #111':'0'}}>
                 <span className="drag-zone" onPointerDown={e=>{if(selected===t.id)beginDrag(e);}}>{t.text}</span>
@@ -536,20 +644,21 @@ export default function Studio() {
             </div>
           </div>
           <div className="transport">
-            <div className="time-readout">{clock(time,true)} <span>/ {clock(duration,true)}</span></div>
-            <div className="play-controls"><IconButton icon="prev" label="Back to start" onClick={()=>seek(0)}/><button className="play-button" onClick={togglePlay} aria-label={playing?'Pause':'Play'}><Icon name={playing?'pause':'play'} size={21}/></button><IconButton icon="next" label="Go to end" onClick={()=>seek(duration)}/></div>
+            <div className="time-readout"><TimecodeInput time={time} seek={t=>{video.current?.pause();setPlaying(false);seek(t);}}/> <span>/ {timecode(duration)}</span></div>
+            <div className="play-controls"><IconButton icon="prev" label="Back to start" onClick={()=>{video.current?.pause();setPlaying(false);seek(0);}}/><button className="frame-step" title="Previous frame (Left arrow)" onClick={()=>stepFrame(-1)}>‹</button><button className="play-button" onClick={togglePlay} aria-label={playing?'Pause':'Play'}><Icon name={playing?'pause':'play'} size={21}/></button><button className="frame-step" title="Next frame (Right arrow)" onClick={()=>stepFrame(1)}>›</button><IconButton icon="next" label="Go to end" onClick={()=>{video.current?.pause();setPlaying(false);seek(duration);}}/></div>
             <IconButton icon="expand" label="Fullscreen preview" onClick={()=>canvas.current?.requestFullscreen?.()}/>
           </div>
         </div>
         <Timeline project={project} change={change} time={time} seek={seek}
           selection={trackSelection} onSelect={selectTrack} scale={scale} setScale={setScale}
           onSplit={splitSelected} onDelete={remove} onDuplicate={duplicateSelected}
-          onAddAudio={()=>setModal('audio')}/>
+          onAddAudio={()=>setModal('audio')} onLift={liftSelected} snapEnabled={snapEnabled} setSnapEnabled={setSnapEnabled}/>
       </section>
     </div>
     {cursor && <div className="ai-cursor" style={{left:cursor.x,top:cursor.y}}><Icon name="pointer" size={22}/><span>AI Editor · {cursor.message}</span></div>}
     {Array.isArray(project.audioClips)&&project.audioClips.map(c=><AudioPlayback key={c.id} clip={c} time={time} playing={playing} master={project.volume}/>)}
     <input ref={audioFile} type="file" accept="audio/*,.wav,.mp3,.m4a,.aac,.ogg" hidden onChange={e=>{addAudio(e.target.files?.[0]);e.target.value='';}}/>
+    <input ref={overlayFile} type="file" accept="video/*" hidden onChange={e=>{uploadOverlay(e.target.files?.[0]);e.target.value='';}}/>
     <input ref={file} type="file" accept="video/*" hidden onChange={e=>{const f=e.target.files?.[0];if(f)importVideo(f);e.target.value='';}}/>
     {toast && <div className="toast" role="status">{toast}</div>}
     {modal && <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget&&!busy)setModal('');}}>

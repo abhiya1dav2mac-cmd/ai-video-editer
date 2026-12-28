@@ -184,6 +184,7 @@ def render(job_id, project):
         video_duration = sum(float(s["out"])-float(s["in"]) for s in segments)
         timeline_duration = max([video_duration, 0]
             + [float(t.get("end",0)) for t in project.get("texts",[])]
+            + [float(c.get("start",0))+float(c.get("duration",0)) for c in (project.get("videoLayers") or [])]
             + [float(c.get("start",0))+float(c.get("duration",0)) for c in (project.get("audioClips") or [])])
         if timeline_duration>video_duration:
             segments.append({"gap":True,"in":0,"out":timeline_duration-video_duration})
@@ -200,13 +201,29 @@ def render(job_id, project):
                     args += ["-f","lavfi","-i","anullsrc=r=48000:cl=stereo"]
                 args += ["-t",str(end-start),"-c:v","libx264","-preset","fast","-crf","22","-pix_fmt","yuv420p"]
             else:
-                vf = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop=1920:840,setsar=1,fps=30"
+                grade = s.get("grade") or {}
+                local_zoom = max(1,min(1.8,float(grade.get("zoom",1))))
+                sw,sh = int(w*local_zoom)//2*2, int(h*local_zoom)//2*2
+                brightness = max(-.5,min(.5,float(grade.get("brightness",0))))
+                contrast = max(.5,min(1.5,float(grade.get("contrast",1))))
+                saturation = max(0,min(2,float(grade.get("saturation",1))))
+                vf = (f"scale={sw}:{sh}:force_original_aspect_ratio=increase,crop=1920:840,setsar=1,fps=30,"
+                      f"eq=brightness={brightness/2}:contrast={contrast}:saturation={saturation}")
+                duration = end-start
+                fade_in = max(0,min(duration/2,float(s.get("fadeIn",0))))
+                fade_out = max(0,min(duration/2,float(s.get("fadeOut",0))))
+                if fade_in:
+                    vf += f",fade=t=in:st=0:d={fade_in}"
+                if fade_out:
+                    vf += f",fade=t=out:st={duration-fade_out}:d={fade_out}"
                 args = ["ffmpeg","-v","error","-y","-ss",str(start),"-i",str(source),"-t",str(end-start),
                         "-vf",vf,"-c:v","libx264","-preset","fast","-crf","22","-pix_fmt","yuv420p"]
             if has_audio and not detached and s.get("gap"):
                 args += ["-c:a","aac","-b:a","160k","-ac","2","-ar","48000"]
             elif has_audio and not detached:
-                args += ["-af","volume="+str(max(0,min(100,float(project.get("volume",100))))/100),"-c:a","aac","-b:a","160k","-ac","2","-ar","48000"]
+                volume = max(0,min(100,float(project.get("volume",100))))/100
+                volume *= max(0,min(100,float(s.get("volume",100))))/100
+                args += ["-af","volume="+str(volume),"-c:a","aac","-b:a","160k","-ac","2","-ar","48000"]
             else:
                 args += ["-an"]
             args += [str(out)]
@@ -217,6 +234,36 @@ def render(job_id, project):
         listing.write_text("".join("file '"+str(f)+"'\n" for f in files))
         joined = tmp/"joined.mp4"
         run(["ffmpeg","-v","error","-y","-f","concat","-safe","0","-i",str(listing),"-c","copy",str(joined)])
+        layers = project.get("videoLayers") or []
+        if layers:
+            args = ["ffmpeg","-v","error","-y","-filter_complex_threads","1","-i",str(joined)]
+            graph = []
+            previous = "0:v"
+            for layer in layers:
+                start = max(0,float(layer.get("start",0)))
+                duration = max(0,float(layer.get("duration",0)))
+                source_in = max(0,float(layer.get("sourceIn",0)))
+                if not duration:
+                    continue
+                i = len(graph)//2+1
+                media = tmp/("layer-"+str(i)+".media")
+                download_file(layer.get("fileId") or project["fileId"],media)
+                args += ["-ss",str(source_in),"-t",str(duration),"-i",str(media)]
+                size = max(10,min(100,float(layer.get("size",45))))/100
+                sw,sh = max(2,int(1920*size)//2*2),max(2,int(840*size)//2*2)
+                x,y = max(0,min(100,float(layer.get("x",72))))/100,max(0,min(100,float(layer.get("y",30))))/100
+                opacity = max(0,min(1,float(layer.get("opacity",100))/100))
+                graph.append(f"[{i}:v]scale={sw}:{sh}:force_original_aspect_ratio=increase,crop={sw}:{sh},"
+                             f"setsar=1,fps=30,format=rgba,colorchannelmixer=aa={opacity},setpts=PTS-STARTPTS+{start}/TB[l{i}]")
+                graph.append(f"[{previous}][l{i}]overlay=x={1920*x-sw/2}:y={840*y-sh/2}:"
+                             f"eof_action=pass:enable='between(t,{start},{start+duration})'[v{i}]")
+                previous = f"v{i}"
+            if graph:
+                composite = tmp/"composite.mp4"
+                args += ["-filter_complex",";".join(graph),"-map",f"[{previous}]","-map","0:a?",
+                         "-c:v","libx264","-preset","fast","-crf","22","-pix_fmt","yuv420p","-c:a","copy",str(composite)]
+                run(args)
+                joined = composite
         filters = []
         def number(v,lo,hi):
             return max(lo,min(hi,float(v)))

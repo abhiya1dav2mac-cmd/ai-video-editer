@@ -89,7 +89,7 @@ function stack(items) {
   });
 }
 
-export default function Timeline({project,change,time,seek,selection,onSelect,scale,setScale,onSplit,onDelete,onDuplicate,onAddAudio}) {
+export default function Timeline({project,change,time,seek,selection,onSelect,scale,setScale,onSplit,onDelete,onDuplicate,onAddAudio,onLift,snapEnabled,setSnapEnabled}) {
   const [draft,setDraft]=useState(null);
   const gesture=useRef(null), content=useRef(null);
   const duration=timelineLength(project), view=draft||project;
@@ -101,12 +101,15 @@ export default function Timeline({project,change,time,seek,selection,onSelect,sc
   const laneRect=()=>content.current?.querySelector('.video-lane')?.getBoundingClientRect();
   const at=(x,rect)=>clamp((x-rect.left)/rect.width*visualDuration,0,duration);
   const snap=(v,e,exclude)=>{
-    if(e.shiftKey)return v;
-    const points=[0,duration,time,...videoPositions(project).flatMap(s=>[s.start,s.start+s.duration]),
+    const frame=t=>Math.round(t*30)/30;
+    if(e.shiftKey||!snapEnabled)return frame(v);
+    const points=[0,duration,time,...videoPositions(project).filter(s=>s.id!==exclude).flatMap(s=>[s.start,s.start+s.duration]),
+      ...(project.videoLayers||[]).filter(s=>s.id!==exclude).flatMap(s=>[s.start,s.start+s.duration]),
+      ...audioClips(project).filter(s=>s.id!==exclude).flatMap(s=>[s.start,s.start+s.duration]),
       ...project.texts.filter(t=>t.id!==exclude).flatMap(t=>[t.start,t.end])];
     const threshold=duration/Math.max(1,laneRect()?.width||1000)*7;
     const near=points.reduce((best,n)=>Math.abs(n-v)<Math.abs(best-v)?n:best,Infinity);
-    return Math.abs(near-v)<threshold?near:v;
+    return Math.abs(near-v)<threshold?near:frame(v);
   };
   const begin=(e,kind,id,edge='move')=>{
     if(e.button!==0)return;
@@ -135,18 +138,19 @@ export default function Timeline({project,change,time,seek,selection,onSelect,sc
       } else {
         next=moveVideo(p,s.id,Math.max(0,snap(s.start+delta,e,g.id)));
       }
-    } else if(g.kind==='audio') {
-      const clips=audioClips(p), c=clips.find(v=>v.id===g.id);if(!c)return;
+    } else if(g.kind==='audio'||g.kind==='overlay') {
+      const clips=g.kind==='audio'?audioClips(p):(p.videoLayers||[]), c=clips.find(v=>v.id===g.id);if(!c)return;
       let patch;
       if(g.edge==='left') {
         const d=clamp(snap(c.start+delta,e,c.id)-c.start,Math.max(-c.start,-c.sourceIn),c.duration-min);
         patch={start:c.start+d,sourceIn:c.sourceIn+d,duration:c.duration-d};
       } else if(g.edge==='right') {
         const end=clamp(snap(c.start+c.duration+delta,e,c.id),c.start+min,
-          Math.min(duration,c.start+(c.sourceDuration||Infinity)-c.sourceIn));
+          c.start+(c.sourceDuration||Infinity)-c.sourceIn);
         patch={duration:end-c.start};
-      } else patch={start:clamp(snap(c.start+delta,e,c.id),0,Math.max(0,duration-c.duration))};
-      next={...p,audioClips:clips.map(v=>v.id===c.id?{...v,...patch}:v)};
+      } else patch={start:Math.max(0,snap(c.start+delta,e,c.id))};
+      const field=g.kind==='audio'?'audioClips':'videoLayers';
+      next={...p,[field]:clips.map(v=>v.id===c.id?{...v,...patch}:v)};
     } else {
       const t=p.texts.find(v=>v.id===g.id);if(!t)return;
       const d=t.end-t.start;
@@ -178,11 +182,12 @@ export default function Timeline({project,change,time,seek,selection,onSelect,sc
   const selected=(kind,id)=>selection?.kind===kind&&selection?.id===id;
   const textRows=kind=>stack(view.texts.filter(t=>t.kind===kind).sort((a,b)=>a.start-b.start).map(t=>({...t})));
   const audioRows=stack([...audios].sort((a,b)=>a.start-b.start).map(c=>({...c,end:c.start+c.duration})));
+  const overlayRows=stack([...(view.videoLayers||[])].sort((a,b)=>a.start-b.start).map(c=>({...c,end:c.start+c.duration})));
   const rows=(kind,label,icon,items,render)=> {
     const count=Math.max(1,...items.map(t=>t.row+1));
     return Array.from({length:count},(_,row)=><div className="track-row" key={kind+row}>
       <div className="track-label"><Icon name={icon} size={15}/> {row?label+' '+(row+1):label}</div>
-      <div className={'track-lane '+(kind==='video'?'video-lane':'')}>{items.filter(t=>t.row===row).map(render)}</div>
+      <div className={'track-lane '+(kind==='video'?'video-lane':'')} onPointerDown={scrubStart} onPointerMove={scrubMove}>{items.filter(t=>t.row===row).map(render)}</div>
     </div>);
   };
   const renderText=t=><button key={t.id} className={`clip-block ${t.kind==='title'?'text-block':'caption-block'} ${selected(t.kind,t.id)?'block-selected':''}`}
@@ -195,10 +200,12 @@ export default function Timeline({project,change,time,seek,selection,onSelect,sc
       <div className="timeline-actions">
         <button title="Split at playhead (S)" aria-label="Split at playhead" onClick={onSplit}><Icon name="split" size={17}/></button>
         <button title="Duplicate selected clip" aria-label="Duplicate selected clip" onClick={onDuplicate}><Icon name="copy" size={17}/></button>
+        {selection?.kind==='video'&&<button title="Lift video without closing the gap" aria-label="Lift video" onClick={onLift}><Icon name="minus" size={17}/></button>}
         <button className={selection?.kind==='video'?'delete-clip':''} title="Delete selected clip" aria-label="Delete selected clip" disabled={!selection} onClick={onDelete}><Icon name="trash" size={17}/>{selection?.kind==='video'&&'Delete video'}</button>
         <button className="add-audio" title="Add audio track" onClick={onAddAudio}><Icon name="plus" size={14}/> Audio</button>
       </div>
       <div className="timeline-zoom">
+        <button className={'snap-toggle '+(snapEnabled?'is-on':'')} title="Toggle snapping" aria-label="Toggle snapping" aria-pressed={snapEnabled} onClick={()=>setSnapEnabled(v=>!v)}><Icon name="link" size={15}/> Snap</button>
         <button title="Zoom out" onClick={()=>setScale(s=>Math.max(100,s-25))}><Icon name="minus" size={16}/></button><span>{scale}%</span>
         <button title="Zoom in" onClick={()=>setScale(s=>Math.min(400,s+25))}><Icon name="plus" size={16}/></button>
         <button title="Fit timeline" onClick={()=>setScale(100)}><Icon name="fit" size={16}/></button>
@@ -211,6 +218,9 @@ export default function Timeline({project,change,time,seek,selection,onSelect,sc
         </div>
         <div className="tracks-body">
           {rows('title','Text','text',textRows('title'),renderText)}
+          {overlayRows.length>0&&rows('overlay','Overlay','layers',overlayRows,c=><button key={c.id} className={'film-block overlay-block '+(selected('overlay',c.id)?'block-selected':'')}
+            style={{left:pct(c.start)+'%',width:pct(c.duration)+'%'}} {...clipEvents('overlay',c.id)}>
+            <Filmstrip source={c.source||project.source} start={c.sourceIn} duration={c.duration}/><span className="block-name"><Icon name="layers" size={13}/> {c.name}</span>{handles}</button>)}
           {rows('video','Video','video',videos,v=><button key={v.id} className={'film-block '+(selected('video',v.id)?'block-selected':'')}
             style={{left:pct(v.start)+'%',width:pct(v.duration)+'%'}} {...clipEvents('video',v.id)}>
             <Filmstrip source={project.source} start={v.in} duration={v.duration}/>
@@ -225,7 +235,7 @@ export default function Timeline({project,change,time,seek,selection,onSelect,sc
         </div>
       </div>
     </div>
-    <div className="timeline-footer"><span><i/> Drag edges to trim · Shift disables snapping</span><span>{fmt(duration)}</span></div>
+    <div className="timeline-footer"><span><i/> Drag edges to trim · Shift disables snapping</span><span>30 fps · {fmt(duration)}</span></div>
   </section>;
 }
 function useAudioWaves(clips,project,mainWave) {

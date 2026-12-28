@@ -115,6 +115,12 @@ def health():
 def upload(file: UploadFile = File(...), analyze: bool = True):
     return ingest(file.file,file.filename or "video.mp4",analyze)
 
+@app.post("/api/media")
+def add_media(file: UploadFile = File(...)):
+    name = file.filename or "video.mp4"
+    file_id, duration = ingest(file.file,name,False,store_only=True)
+    return {"fileId":file_id,"source":"/api/files/"+file_id,"name":Path(name).stem,"duration":duration}
+
 @app.post("/api/audio")
 def upload_audio(file: UploadFile = File(...)):
     name = file.filename or "audio"
@@ -205,7 +211,7 @@ def get_project(project_id: str):
 @app.put("/api/projects/{project_id}")
 def update_project(project_id: str, body: dict):
     allowed = {k:v for k,v in body.items() if k in
-               {"name","segments","texts","zoom","volume","ratio","duration","audioClips"}}
+               {"name","segments","texts","zoom","volume","ratio","duration","audioClips","videoLayers"}}
     doc = db.projects.find_one_and_update({"_id":oid(project_id)},{"$set":allowed},
                                          return_document=ReturnDocument.AFTER)
     if doc:
@@ -215,7 +221,7 @@ def update_project(project_id: str, body: dict):
 
 @app.post("/api/render")
 def render_project(body: dict):
-    if not body.get("fileId") or not (body.get("segments") or body.get("texts") or body.get("audioClips")):
+    if not body.get("fileId") or not (body.get("segments") or body.get("texts") or body.get("audioClips") or body.get("videoLayers")):
         raise HTTPException(400,"A source and at least one timeline clip are required.")
     oid(body["fileId"])
     job = enqueue("render",project=body)
