@@ -67,6 +67,12 @@ async function api(path, options={}) {
   return res.json();
 }
 const json = data => ({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+async function readJob(id) {
+  for(let attempt=0;;attempt++) {
+    try{return await api('/jobs/'+id);}
+    catch(error){if(attempt>=4)throw error;await new Promise(r=>setTimeout(r,1000*(attempt+1)));}
+  }
+}
 function IconButton({icon, label, onClick, active=false, disabled=false, children}) {
   return <button type="button" className={'icon-button '+(active?'active':'')} title={label} aria-label={label} onClick={onClick} disabled={disabled}><Icon name={icon}/>{children}</button>;
 }
@@ -126,6 +132,7 @@ export default function Studio() {
   const [scale,setScale]=useState(100);
   const [snapEnabled,setSnapEnabled]=useState(true);
   const [projects,setProjects]=useState([]);
+  const [recentJobs,setRecentJobs]=useState([]);
   const [customPresets,setCustomPresets]=useState({});
   const [segmentId,setSegmentId]=useState('');
   const [trackSelection,setTrackSelection]=useState({kind:'title',id:'t1'});
@@ -417,21 +424,11 @@ export default function Studio() {
     setTrackSelection(data.texts[0]?{kind:data.texts[0].kind,id:data.texts[0].id}:null);
     setTab(data.texts[0]?.kind==='caption'?'Subtitles':'Text');setExportUrl('');setModal('');
   };
-  const importVideo = async (upload) => {
-    setBusy(true);setJob(null);setHighlights([]);setImportError('');
-    try {
-      let result;
-      if (upload) {
-        const form=new FormData();form.append('file',upload);
-        result=await api('/upload',{method:'POST',body:form});
-      } else {
-        if (!permission) throw Error('Confirm you have permission to process this video.');
-        result=await api('/import',json({url:link.trim(),authorized:true}));
-      }
+  const watchImport=async (result,upload=false)=>{
       setJob(result);setModal('analysis');
       let status=result;
       while (status.status!=='done' && status.status!=='failed') {
-        await new Promise(r=>setTimeout(r,1300));status=await api('/jobs/'+result.id);setJob(status);
+        await new Promise(r=>setTimeout(r,1300));status=await readJob(result.id);setJob(status);
       }
       if(status.status==='failed') throw Error(status.error||'Analysis failed.');
       const found=status.highlights||[];
@@ -445,8 +442,31 @@ export default function Studio() {
           setModal('highlights');
         }
       } else setModal('highlights');
+  };
+  const importVideo = async (upload) => {
+    setBusy(true);setJob(null);setHighlights([]);setImportError('');
+    try {
+      let result;
+      if (upload) {
+        const form=new FormData();form.append('file',upload);
+        result=await api('/upload',{method:'POST',body:form});
+      } else {
+        if (!permission) throw Error('Confirm you have permission to process this video.');
+        result=await api('/import',json({url:link.trim(),authorized:true}));
+      }
+      await watchImport(result,!!upload);
     } catch(e) {setImportError(e.message||'Import failed. Please try again.');setModal('import');}
     finally {setBusy(false);}
+  };
+  const showRecent=async()=>{
+    try{const result=await api('/recent-imports');setRecentJobs(result.jobs||[]);setModal('recent');}
+    catch(e){notify(e.message);}
+  };
+  const resumeImport=async id=>{
+    setBusy(true);setHighlights([]);
+    try{await watchImport(await readJob(id));}
+    catch(e){setImportError(e.message);setModal('import');}
+    finally{setBusy(false);}
   };
   const chooseHighlight = async h => {
     try {
@@ -455,7 +475,7 @@ export default function Studio() {
     } catch(e) {notify(e.message);}
   };
   const exportClip = async () => {
-    setBusy(true);
+    setBusy(true);setJob(null);
     try {
       let p=project;
       if (!p.fileId) {
@@ -467,7 +487,7 @@ export default function Studio() {
       const result=await api('/render',json(p));
       let status=result;setJob(result);
       while (status.status!=='done'&&status.status!=='failed') {
-        await new Promise(r=>setTimeout(r,1200));status=await api('/jobs/'+result.id);setJob(status);
+        await new Promise(r=>setTimeout(r,1200));status=await readJob(result.id);setJob(status);
       }
       if(status.status==='failed') throw Error(status.error||'Render failed.');
       setExportUrl('/api/files/'+status.fileId+'?download=1');notify('Export is ready.');
@@ -521,7 +541,7 @@ export default function Studio() {
       <div className="top-actions">
         {highlights.length>0 && <button className="ai-button" onClick={()=>setModal('highlights')}><Icon name="layers" size={16}/>Highlights</button>}
         <button className="ai-button" onClick={()=>setModal('ai')} disabled={aiRunning}><Icon name="spark" size={17}/>{aiRunning?'AI editing…':'AI Edit'}</button>
-        <button className="export-button" disabled={duration<=0} onClick={()=>{setExportUrl('');setModal('export');}}><Icon name="upload" size={17}/>Export</button>
+        <button className="export-button" disabled={duration<=0} onClick={()=>setModal('export')}><Icon name="upload" size={17}/>Export</button>
       </div>
     </header>
     <div className="workspace">
@@ -661,23 +681,25 @@ export default function Studio() {
     <input ref={overlayFile} type="file" accept="video/*" hidden onChange={e=>{uploadOverlay(e.target.files?.[0]);e.target.value='';}}/>
     <input ref={file} type="file" accept="video/*" hidden onChange={e=>{const f=e.target.files?.[0];if(f)importVideo(f);e.target.value='';}}/>
     {toast && <div className="toast" role="status">{toast}</div>}
-    {modal && <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget&&!busy)setModal('');}}>
+    {modal && <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget&&(!busy||modal==='export'))setModal('');}}>
       <div className="modal" role="dialog" aria-modal="true">
-        <div className="modal-head"><div><span className="eyebrow">HYPECUT STUDIO</span><h2>{{import:'Import video',audio:'Add audio',ai:'AI editing',export:'Export clip',analysis:'Analyzing video',highlights:'Suggested highlights',projects:'Projects'}[modal]}</h2></div><button className="close" onClick={()=>!busy&&setModal('')} aria-label="Close">×</button></div>
+        <div className="modal-head"><div><span className="eyebrow">HYPECUT STUDIO</span><h2>{{import:'Import video',audio:'Add audio',ai:'AI editing',export:'Export clip',analysis:'Analyzing video',highlights:'Suggested highlights',projects:'Projects',recent:'Recent imports'}[modal]}</h2></div><button className="close" onClick={()=>{if(!busy||modal==='export')setModal('');}} aria-label="Close">×</button></div>
         {modal==='audio' && <><p>Add an audio file at the current playhead position.</p><button className="upload-drop" disabled={busy} onClick={()=>audioFile.current?.click()}><Icon name="audio" size={25}/><b>Choose audio file</b><span>MP3, WAV, M4A, OGG</span></button></>}
         {modal==='import' && <><p>Paste a YouTube video or Short. The studio will analyze it and suggest clips.</p>
           <Field label="YouTube link"><input type="url" value={link} onChange={e=>{setLink(e.target.value);setImportError('');}} placeholder="https://youtube.com/watch?v=…"/></Field>
           <label className="check-row"><input type="checkbox" checked={permission} onChange={e=>setPermission(e.target.checked)}/> I have permission to process this video.</label>
           {importError && <div className="import-error" role="alert">{importError}</div>}
           <button className="primary full" disabled={busy||!link.trim()||!permission} onClick={()=>importVideo(null)}>{busy?'Importing…':'Analyze YouTube video'}</button>
+          <button className="secondary full timing-fields" disabled={busy} onClick={showRecent}>Recent imports</button>
           <details className="upload-alternative"><summary>Upload a video file</summary>
             <button className="upload-drop" onClick={()=>file.current?.click()} onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();const f=e.dataTransfer.files?.[0];if(f&&!busy)importVideo(f);}} disabled={busy}><Icon name="upload" size={22}/><b>Choose or drop video file</b><span>MP4, MOV, WebM</span></button>
           </details></>}
+        {modal==='recent' && <div className="highlight-list">{recentJobs.length?recentJobs.map(j=><button key={j.id} disabled={busy} onClick={()=>resumeImport(j.id)}><b>{j.name||'YouTube import'}</b><span>{j.status} · {j.stage||'Queued'} · {j.progress||0}%</span></button>):<p>No recent imports.</p>}<button onClick={showRecent}>Refresh list</button></div>}
         {modal==='ai' && <><p>Apply a suggested caption style, title treatment, and subtle zoom. Watch each edit appear in the studio, then adjust any setting. A default preset is used when no AI model is configured.</p><div className="suggestions">{['Set the 16:7 canvas','Style captions and title','Add subtle zoom'].map(s=><div key={s}><Icon name="spark" size={16}/>{s}</div>)}</div><button className="primary full" onClick={aiEdit}>Run AI Edit</button></>}
         {modal==='export' && <><p>Render your current timeline with text and effects.</p><div className="export-details"><span>Format <b>MP4 · H.264</b></span><span>Canvas <b>1920 × 840</b></span><span>Duration <b>{clock(duration)}</b></span></div>
-          {busy && <div className="progress"><i style={{width:(job?.progress||5)+'%'}}/></div>}
+          {busy && <><div className="progress"><i style={{width:(job?.progress||5)+'%'}}/></div><p className="muted" role="status">{job?.stage||'Preparing export'} · {job?.progress||5}%</p><button className="secondary full" onClick={()=>setModal('')}>Continue in background</button></>}
           {exportUrl?<a className="primary full" href={exportUrl} download>Download MP4</a>:<button className="primary full" disabled={busy} onClick={exportClip}>{busy?'Rendering video…':'Render & export'}</button>}</>}
-        {modal==='analysis' && <><div className="loader"/><p>{job?.stage||'Analyzing scenes, audio energy and speech.'}</p><div className="progress"><i style={{width:(job?.progress||5)+'%'}}/></div><p className="muted">{job?.progress||5}% complete</p></>}
+        {modal==='analysis' && <><div className="loader"/><p role="status">{job?.stage||'Analyzing scenes, audio energy and speech.'}</p><div className="progress"><i style={{width:(job?.progress||5)+'%'}}/></div><p className="muted">{job?.progress||5}% complete · Long videos may take several minutes to prepare and transcribe.</p></>}
         {modal==='highlights' && <div className="highlight-list">{highlights.length?highlights.map((h,i)=><button key={i} onClick={()=>chooseHighlight(h)}><b>Highlight {i+1} · {h.score}/100</b><span>{clock(h.start)} – {clock(h.end)} · {h.reason}</span></button>):<p>No highlights found.</p>}</div>}
         {modal==='projects' && <><button className="project-entry" onClick={()=>loadProject(demo)}><Icon name="video"/> Kitchen Stories <span>Demo</span></button>{projects.map(p=><button className="project-entry" key={p.id} onClick={()=>loadSaved(p.id)}><Icon name="folder"/> {p.name}</button>)}<button className="primary full" onClick={()=>setModal('import')}>New project</button></>}
       </div>

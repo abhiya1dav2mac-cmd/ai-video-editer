@@ -43,6 +43,10 @@ Local development runs processing jobs in background threads. To use the Celery 
 7. Space controls playback, S splits at the playhead, arrow keys step one frame, and Shift+arrow steps ten frames. Enter a minutes:seconds:frames timecode in the transport to seek. Cmd/Ctrl+Z undoes edits and Cmd/Ctrl+Shift+Z redoes them.
 8. Select Export to render and download a 1920 × 840 MP4 at 30 fps.
 
+YouTube imports prefer browser-compatible H.264 video up to 1080p. When conversion is needed, the studio creates a playback copy up to 1920 × 1080 and keeps the original in GridFS. Use Recent imports to reopen a running or completed analysis after a connection interruption.
+
+Exports show progress during encoding and can continue while you edit. Text is rendered in the first pass when there are no video overlays. Set `RENDER_PRESET` to `ultrafast`, `superfast`, `veryfast` (default), `faster`, `fast` or `medium` to trade encoding time for file size. Overlays require an additional compositing pass.
+
 ## AI configuration
 
 Whisper runs locally through faster-whisper and downloads its model on first use. Set `WHISPER_MODEL` to select another model. Set `REQUIRE_TRANSCRIPTION=1` to fail analysis if transcription is unavailable.

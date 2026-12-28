@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from pymongo import ReturnDocument
 
 from config import db, fs
-from processing import execute, model_json, probe, run, waveform, download_file
+from processing import execute, model_json, probe, run, run_ffmpeg_progress, waveform, download_file
 
 app = FastAPI(title="HypeCut Studio API")
 
@@ -66,7 +66,7 @@ def make_project(file_id, name, duration, start=0, end=None, transcript=None):
                             "items":[t for t in captions if t["kind"]=="caption"]})
     return {**data,"id":str(inserted.inserted_id)}
 
-def ingest(file, name, analyze, store_only=False):
+def ingest(file, name, analyze, store_only=False, progress=None, fast_preview=False):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)/"input"
         with path.open("wb") as out:
@@ -87,9 +87,13 @@ def ingest(file, name, analyze, store_only=False):
         if not compatible:
             playback = Path(tmp)/"playback.mp4"
             try:
-                run(["ffmpeg","-v","error","-y","-i",str(path),"-map","0:v:0","-map","0:a:0?",
-                     "-c:v","libx264","-preset","fast","-crf","22","-pix_fmt","yuv420p",
-                     "-c:a","aac","-movflags","+faststart",str(playback)])
+                args = ["ffmpeg","-v","error","-y","-i",str(path),"-map","0:v:0","-map","0:a:0?"]
+                if fast_preview:
+                    args += ["-vf","scale=w='min(iw,1920)':h='min(ih,1080)':force_original_aspect_ratio=decrease:force_divisible_by=2"]
+                args += ["-c:v","libx264","-preset","ultrafast" if fast_preview else "veryfast",
+                         "-crf","23" if fast_preview else "22","-pix_fmt","yuv420p",
+                         "-c:a","aac","-movflags","+faststart",str(playback)]
+                run_ffmpeg_progress(args,duration,progress)
             except Exception:
                 raise HTTPException(400,"This video could not be converted for playback.")
             with path.open("rb") as src:
@@ -185,6 +189,12 @@ def import_video(body: ImportRequest):
 @app.get("/api/jobs/{job_id}")
 def job_status(job_id: str):
     return public(db.jobs.find_one({"_id":oid(job_id)}))
+
+@app.get("/api/recent-imports")
+def recent_imports():
+    jobs=db.jobs.find({"kind":{"$in":["import","analyze"]}},
+                      {"kind":1,"name":1,"status":1,"stage":1,"progress":1}).sort("_id",-1).limit(10)
+    return {"jobs":[public(job) for job in jobs]}
 
 class Selection(BaseModel):
     start: float
